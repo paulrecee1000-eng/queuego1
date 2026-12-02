@@ -5,47 +5,73 @@
 <script type="module">
 import { auth, db, venue, $, el } from "./app.js";
 import { signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { doc, collection, getDoc, onSnapshot, query, where, updateDoc, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-const root = $("#app");
-let list = [], lastBoard = "", err = "", started = false;
+import { doc, collection, getDoc, onSnapshot, query, where, updateDoc, setDoc, addDoc, writeBatch, deleteField, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const root = $("#app"), V = (...p) => [db, "venues", venue, ...p];
+let list = [], menu = [], tables = [], err = "", lastBoard = "", started = false, mopen = false;
 onAuthStateChanged(auth, async u => {
   if (!u || u.isAnonymous) { login(); return; }
   let ok = false;
-  try { ok = (await getDoc(doc(db, "venues", venue, "staff", u.uid))).exists(); } catch (_) {}
+  try { ok = (await getDoc(doc(...V("staff", u.uid)))).exists(); } catch (_) {}
   if (!ok) { err = "This account is not set up as staff for “" + venue + "”."; login(true); return; }
   if (!started) { started = true; start(); }
 });
 function login(signedIn) {
-  root.replaceChildren(el("div", { class: "card" }, el("h1", {}, "Staff sign in"), err ? el("div", { class: "err" }, err) : "",
-    signedIn ? el("button", { class: "p", onclick: () => signOut(auth) }, "Sign out") : [
-      el("input", { id: "em", type: "email", placeholder: "Email", autocomplete: "username" }),
-      el("input", { id: "pw", type: "password", placeholder: "Password", autocomplete: "current-password" }),
-      el("button", { class: "p", onclick: async () => { err = ""; try { await signInWithEmailAndPassword(auth, $("#em").value.trim(), $("#pw").value); } catch (_) { err = "Wrong email or password."; login(); } } }, "Sign in")
-    ].reduce((d, x) => (d.append(x), d), el("div"))));
+  const box = el("div", { class: "card" }, el("h1", {}, "Staff sign in"), err ? el("div", { class: "err" }, err) : "");
+  if (signedIn) box.append(el("button", { class: "p", onclick: () => signOut(auth) }, "Sign out"));
+  else box.append(el("input", { id: "em", type: "email", placeholder: "Email", autocomplete: "username" }), el("input", { id: "pw", type: "password", placeholder: "Password", autocomplete: "current-password" }),
+    el("button", { class: "p", onclick: async () => { err = ""; try { await signInWithEmailAndPassword(auth, $("#em").value.trim(), $("#pw").value); } catch (_) { err = "Wrong email or password."; login(); } } }, "Sign in"));
+  root.replaceChildren(box);
 }
 function start() {
-  onSnapshot(query(collection(db, "venues", venue, "tickets"), where("status", "in", ["waiting", "called"])), snap => {
-    list = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.number - b.number);
-    syncBoard(); draw();
-  }, () => { err = "Could not load the queue."; draw(); });
+  onSnapshot(query(collection(...V("tickets")), where("status", "in", ["waiting", "called", "seated"])), s => { list = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.number - b.number); syncBoard(); draw(); }, () => { err = "Could not load the queue."; draw(); });
+  onSnapshot(collection(...V("menu")), s => { menu = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.cat || "").localeCompare(b.cat || "")); draw(); });
+  onSnapshot(collection(...V("tables")), s => { tables = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.id - b.id); draw(); });
 }
-// Public board = ticket numbers only (no names), so customers can see their position
 function syncBoard() {
   const nums = list.filter(t => t.status === "waiting").map(t => t.number), key = JSON.stringify(nums);
   if (key === lastBoard) return; lastBoard = key;
-  setDoc(doc(db, "venues", venue, "board", "now"), { waiting: nums, updatedAt: serverTimestamp() }).catch(() => { err = "Could not update the public board."; draw(); });
+  setDoc(doc(...V("board", "now")), { waiting: nums, updatedAt: serverTimestamp() }).catch(() => { err = "Could not update the public board."; draw(); });
 }
-const setStatus = (id, status) => updateDoc(doc(db, "venues", venue, "tickets", id), { status, [status + "At"]: serverTimestamp() }).catch(() => { err = "That update failed."; draw(); });
+const fail = () => { err = "That update failed."; draw(); };
+const tupd = (id, data) => updateDoc(doc(...V("tickets", id)), data).catch(fail);
+const btn = (label, fn, cls) => el("button", { class: cls || "", onclick: fn }, label);
+const osum = t => Object.entries(t.order || {}).map(([id, q]) => q + "× " + ((menu.find(m => m.id === id) || {}).name || "item")).join(", ");
+async function clearT(t) { const b = writeBatch(db); b.update(doc(...V("tickets", t.id)), { status: "done" }); if (t.tbl) b.update(doc(...V("tables", String(t.tbl))), { status: "free", by: deleteField(), name: deleteField() }); try { await b.commit(); } catch (_) { fail(); } }
+async function sample() {
+  const b = writeBatch(db);
+  [["Pilau", 450, "Mains"], ["Nyama choma", 900, "Mains"], ["Chicken & chips", 650, "Mains"], ["Ugali & sukuma", 250, "Mains"], ["Chapati & beans", 200, "Snacks"], ["Samosas (3)", 150, "Snacks"], ["Chai", 80, "Drinks"], ["Fresh juice", 150, "Drinks"], ["Soda", 100, "Drinks"]]
+    .forEach(([name, price, cat]) => b.set(doc(collection(...V("menu"))), { name, price, cat, avail: true }));
+  for (let i = 1; i <= 8; i++) b.set(doc(...V("tables", String(i))), { status: "free" });
+  try { await b.commit(); } catch (_) { fail(); }
+}
+const row = t => {
+  const st = t.status, acts = [], n = (t.reqs || []).length;
+  const info = (st === "seated" ? "Table " + t.tbl : "Party of " + t.size) + ". " + (t.sent ? "Order: " + osum(t) : "No order yet") + (n ? ". Drink request: " + t.reqs.join(", ") : "") + (t.served ? ". Served" : "");
+  if (st === "waiting") acts.push(btn("Call", () => tupd(t.id, { status: "called" })));
+  if (st === "called") acts.push(el("span", { class: "mute" }, "Choosing a table"));
+  if (st === "seated") { if (t.sent && !t.served) acts.push(btn("Serve meal", () => tupd(t.id, { served: true }))); if (n) acts.push(btn("Drink delivered", () => tupd(t.id, { reqs: [] }), "s")); acts.push(btn("Clear table", () => clearT(t))); }
+  else acts.push(btn(st === "waiting" ? "Remove" : "No-show", () => tupd(t.id, { status: "done" }), "s"));
+  return el("div", { class: "row" + (st !== "waiting" ? " go" : "") }, el("div", {}, el("b", {}, "#" + t.number + " " + t.name), el("div", { class: "mute" }, info)), el("div", { class: "act" }, ...acts));
+};
 function draw() {
-  const waiting = list.filter(t => t.status === "waiting"), next = waiting[0];
-  root.replaceChildren(
-    el("div", { class: "card" }, el("h1", {}, "Host stand: " + venue), err ? el("div", { class: "err" }, err) : "",
-      el("div", { class: "tiles" }, el("div", {}, el("b", {}, waiting.length), "waiting"), el("div", {}, el("b", {}, list.length - waiting.length), "called")),
-      el("button", { class: "p", disabled: next ? null : "", onclick: () => setStatus(next.id, "called") }, next ? "Call next: #" + next.number + " " + next.name : "Nobody waiting"),
-      el("button", { class: "s", style: "margin-top:10px", onclick: () => signOut(auth) }, "Sign out")),
-    el("div", { class: "card" }, el("h2", {}, "Queue"), ...(list.length ? list.map(t => el("div", { class: "row" + (t.status === "called" ? " go" : "") },
-      el("div", {}, el("b", {}, "#" + t.number + " " + t.name), el("div", { class: "mute" }, "Party of " + t.size + (t.status === "called" ? ", called" : ""))),
-      el("div", {}, t.status === "waiting" ? el("button", { onclick: () => setStatus(t.id, "called") }, "Call") : el("button", { onclick: () => setStatus(t.id, "done") }, "Seated, done"),
-        el("button", { class: "s", style: "margin-left:6px", onclick: () => setStatus(t.id, "done") }, t.status === "waiting" ? "Remove" : "No-show")))) : [el("p", { class: "mute" }, "Queue is empty.")])));
+  if (["INPUT", "SELECT"].includes(document.activeElement && document.activeElement.tagName)) return;
+  const waiting = list.filter(t => t.status === "waiting"), next = waiting[0], seated = list.filter(t => t.status === "seated");
+  const top = el("div", { class: "card" }, el("h1", {}, "Host stand: " + venue), err ? el("div", { class: "err" }, err) : "",
+    el("div", { class: "tiles" }, el("div", {}, el("b", {}, waiting.length), "waiting"), el("div", {}, el("b", {}, seated.length), "seated")),
+    el("button", { class: "p", disabled: next ? null : "", onclick: () => tupd(next.id, { status: "called" }) }, next ? "Call next: #" + next.number + " " + next.name : "Nobody waiting"),
+    el("button", { class: "s", style: "margin-top:10px", onclick: () => signOut(auth) }, "Sign out"));
+  const q = el("div", { class: "card" }, el("h2", {}, "Queue and tables"), ...(list.length ? list.map(row) : [el("p", { class: "mute" }, "Nobody here.")]));
+  const tb = el("div", { class: "card" }, el("h2", {}, "Tables: tap to mark free or unavailable"), el("div", { class: "tbs" },
+    ...tables.map(t => t.status === "busy" ? el("button", { class: "tb", disabled: "" }, t.id, el("small", {}, t.name || "busy")) : el("button", { class: "tb" + (t.status === "free" ? " free" : ""), onclick: () => updateDoc(doc(...V("tables", t.id)), { status: t.status === "free" ? "off" : "free" }).catch(fail) }, t.id, el("small", {}, t.status === "free" ? "Free" : "Off"))),
+    el("button", { class: "tb free", "aria-label": "Add table", onclick: () => setDoc(doc(...V("tables", String((tables.length ? Math.max(...tables.map(t => +t.id)) : 0) + 1))), { status: "free" }).catch(fail) }, "+")));
+  const mm = el("details", { ontoggle: e => { mopen = e.target.open; } }, el("summary", {}, "Manage menu"),
+    ...menu.map(m => el("div", { class: "row" }, el("div", {}, el("b", {}, m.name), el("div", { class: "mute" }, m.cat + ", KSh " + m.price)), btn(m.avail === false ? "Sold out: make available" : "Available", () => updateDoc(doc(...V("menu", m.id)), { avail: m.avail === false }).catch(fail), m.avail === false ? "s" : ""))),
+    el("h2", { style: "margin-top:12px" }, "Add a meal"), el("input", { id: "mn", placeholder: "Meal name" }), el("input", { id: "mp", type: "number", min: "0", placeholder: "Price in KSh" }),
+    el("select", { id: "mg", "aria-label": "Category" }, ...["Mains", "Snacks", "Drinks"].map(c => el("option", {}, c))),
+    btn("Add meal", () => { const name = ($("#mn").value || "").trim(), price = Number($("#mp").value); if (!name || $("#mp").value === "" || !(price >= 0)) return; addDoc(collection(...V("menu")), { name, price, cat: $("#mg").value, avail: true }).catch(fail); }, "p"));
+  if (mopen) mm.open = true;
+  const kids = [top, q, tb, el("div", { class: "card" }, mm)];
+  if (!menu.length && !tables.length) kids.push(el("div", { class: "card" }, el("p", {}, "No menu or tables yet."), btn("Set up sample menu and 8 tables", sample, "p")));
+  root.replaceChildren(...kids);
 }
 </script></body></html>

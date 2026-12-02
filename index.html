@@ -5,16 +5,18 @@
 <script type="module">
 import { auth, db, venue, $, el, speak } from "./app.js";
 import { signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { doc, collection, getDoc, onSnapshot, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { doc, collection, getDoc, onSnapshot, runTransaction, serverTimestamp, updateDoc, deleteField, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 const root = $("#app"), KEY = "qg_" + venue;
 const BYE = ["Wishing you the very best. Remember: you are unique and golden. ✨","Go well. The world is better with you in it. 🌍","Be well and stay strong. Every day is a fresh start. 🌅","Thank you for your patience. You are one of a kind. 🌟","Take care. Good things are coming your way. 🍀","Walk gently today. You matter, and you are loved. 💛"];
-let uid = null, started = false, voice = false, vname = "our venue", avg = 6, tk = null, board = [], msg = "", busy = false, unsub = null, last = "";
+let uid = null, started = false, voice = false, vname = "our venue", avg = 6, tk = null, board = [], menu = [], tables = [], msg = "", note = "", busy = false, unsub = null, last = "";
 const store = { get: () => { try { return localStorage.getItem(KEY); } catch (_) { return null; } }, set: v => { try { localStorage.setItem(KEY, v); } catch (_) {} }, del: () => { try { localStorage.removeItem(KEY); } catch (_) {} } };
 onAuthStateChanged(auth, async u => {
   if (!u) { try { await signInAnonymously(auth); } catch (_) { msg = "Could not connect. Check your internet and refresh."; draw(); } return; }
   if (started) return; started = true; uid = u.uid;
   try { const v = await getDoc(doc(db, "venues", venue)); if (v.exists()) { vname = v.data().name || vname; avg = v.data().avgMin || avg; } } catch (_) {}
   onSnapshot(doc(db, "venues", venue, "board", "now"), s => { board = s.exists() ? (s.data().waiting || []) : []; notify(); draw(); });
+  onSnapshot(collection(db, "venues", venue, "menu"), s => { menu = s.docs.map(d => ({ id: d.id, ...d.data() })); draw(); });
+  onSnapshot(collection(db, "venues", venue, "tables"), s => { tables = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.id - b.id); draw(); });
   const id = store.get(); if (id) watch(id); else draw();
 });
 function watch(id) {
@@ -24,12 +26,14 @@ function watch(id) {
     notify(); draw();
   }, () => { tk = null; store.del(); draw(); });
 }
-function ahead() { return tk ? board.filter(n => n < tk.number).length : 0; }
+const ahead = () => tk ? board.filter(n => n < tk.number).length : 0;
+function say(x) { note = x; speak(x, voice); draw(); setTimeout(() => { note = ""; draw(); }, 6000); }
 function notify() {
   if (!tk) return;
-  const key = tk.status === "called" ? "called" : (board.includes(tk.number) && ahead() === 0 ? "next" : "wait");
+  const key = tk.status === "called" ? "called" : tk.status === "seated" ? (tk.served ? "served" : "seated") : (board.includes(tk.number) && ahead() === 0 ? "next" : "wait");
   if (key === last) return; last = key;
-  if (key === "called") { try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (_) {} speak("It is your turn. Please go to the host stand.", voice); }
+  if (key === "called") { try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (_) {} speak("Your table is ready. Please choose your table.", voice); }
+  if (key === "served") { try { navigator.vibrate && navigator.vibrate(200); } catch (_) {} speak("Your meal is being served. Enjoy!", voice); }
   if (key === "next") speak("You are next. Please be ready.", voice);
 }
 async function join(name, size) {
@@ -45,10 +49,38 @@ async function join(name, size) {
   } catch (e) { msg = "Could not get a ticket. Please try again."; }
   busy = false; draw();
 }
+const upd = data => updateDoc(doc(db, "venues", venue, "tickets", tk.id), data).catch(() => { msg = "Could not save. Please try again."; draw(); });
+const qty = (m, d) => { const n = ((tk.order || {})[m.id] || 0) + d; upd({ ["order." + m.id]: n > 0 ? n : deleteField(), sent: false }); };
+function ask() { const m = menu.find(x => x.id === $("#dk").value); if (!m) return; upd({ ["order." + m.id]: ((tk.order || {})[m.id] || 0) + 1, sent: true, reqs: arrayUnion(m.name) }); say("Drink requested: " + m.name + ". We’ll bring it to you."); }
+async function pick(n) {
+  const tref = doc(db, "venues", venue, "tables", String(n)), kref = doc(db, "venues", venue, "tickets", tk.id);
+  try {
+    await runTransaction(db, async t => {
+      const s = await t.get(tref); if (!s.exists() || s.data().status !== "free") throw new Error("taken");
+      t.update(tref, { status: "busy", by: tk.id, name: tk.name }); t.update(kref, { tbl: Number(n), status: "seated" });
+    });
+    say("Table " + n + " is yours. Welcome!");
+  } catch (_) { msg = "That table was just taken. Please choose another."; draw(); }
+}
+function menuCard() {
+  const o = tk.order || {}, av = menu.filter(m => m.avail !== false), drinks = av.filter(m => m.cat === "Drinks"), cats = [...new Set(menu.map(m => m.cat))];
+  const tot = menu.reduce((a, m) => a + m.price * (o[m.id] || 0), 0), kids = [el("h2", {}, "Menu: order while you wait")];
+  if (!menu.length) kids.push(el("p", { class: "mute" }, "The menu is not ready yet."));
+  if (drinks.length) kids.push(el("div", { class: "req" }, el("h2", {}, "Need a soft drink?"), el("div", { class: "rq" }, el("select", { id: "dk", "aria-label": "Drink" }, ...drinks.map(m => el("option", { value: m.id }, m.name + ", KSh " + m.price))), el("button", { onclick: ask }, "Request"))));
+  for (const c of cats) {
+    kids.push(el("div", { class: "g" }, c));
+    for (const m of menu.filter(x => x.cat === c)) kids.push(el("div", { class: "it" }, el("span", {}, m.name, el("small", {}, "KSh " + m.price)),
+      m.avail === false ? el("span", { class: "mute" }, "Sold out") : el("span", { class: "qt" }, el("button", { class: "s", "aria-label": "Remove " + m.name, onclick: () => qty(m, -1) }, "−"), el("b", {}, o[m.id] || 0), el("button", { class: "s", "aria-label": "Add " + m.name, onclick: () => qty(m, 1) }, "+"))));
+  }
+  if (tot > 0) { kids.push(el("div", { class: "bl" }, el("b", {}, "Your bill"), el("b", {}, "KSh " + tot))); kids.push(el("button", { class: "p", disabled: tk.sent ? "" : null, onclick: () => { upd({ sent: true }); say("Order received. We’ll tell you when it is served."); } }, tk.sent ? "Order sent ✓" : "Send order")); }
+  return el("div", { class: "card" }, ...kids);
+}
 function draw() {
+  if (["INPUT", "SELECT"].includes(document.activeElement && document.activeElement.tagName)) return;
   root.replaceChildren();
   root.append(el("div", { class: "card" }, el("h1", {}, "Welcome to " + vname), el("p", { class: "mute" }, "Karibu! We’re glad you’re here."),
     el("button", { class: "s", onclick: () => { voice = !voice; if (voice) speak("Voice is on.", true); draw(); } }, "🔊 Voice " + (voice ? "on" : "off"))));
+  if (note) root.append(el("div", { class: "note" }, note));
   if (msg) root.append(el("div", { class: "err" }, msg));
   if (!tk) {
     root.append(el("div", { class: "card" }, el("h2", {}, "Join the waiting list"),
@@ -57,16 +89,19 @@ function draw() {
       el("button", { class: "p", disabled: busy ? "" : null, onclick: () => join(($("#nm").value || "").trim().slice(0, 40) || "Guest", +$("#sz").value) }, busy ? "Please wait…" : "Get my ticket")));
     return;
   }
-  const called = tk.status === "called", done = tk.status === "done";
-  if (done) {
+  if (tk.status === "done") {
     root.append(el("div", { class: "card" }, el("p", { class: "big" }, "Thank you, " + tk.name + "."), el("p", {}, BYE[(tk.number - 1) % BYE.length]),
       el("button", { class: "p", onclick: () => { store.del(); tk = null; last = ""; draw(); } }, "Close")));
     return;
   }
-  const known = board.includes(tk.number), n = ahead();
+  const called = tk.status === "called", seated = tk.status === "seated", known = board.includes(tk.number), n = ahead();
   root.append(el("div", { class: "card" },
-    el("div", { class: "stub" + (called ? " go" : "") }, el("b", {}, "#" + tk.number), el("span", {}, tk.name, el("br"), "Party of " + tk.size)),
-    el("p", { class: "big" }, called ? "Your table is ready" : (!known ? "Getting your place…" : (n === 0 ? "You’re next" : n + " ahead of you"))),
-    called ? el("p", {}, "Please go to the host stand.") : el("div", { class: "tiles" }, el("div", {}, el("b", {}, known ? n : "–"), "ahead of you"), el("div", {}, el("b", {}, known ? n * avg : "–"), "min wait (estimate)"))));
+    el("div", { class: "stub" + (called || seated ? " go" : "") }, el("b", {}, "#" + tk.number), el("span", {}, tk.name, el("br"), seated ? "Table " + tk.tbl : "Party of " + tk.size)),
+    el("p", { class: "big" }, seated ? (tk.served ? "Enjoy your meal" : "Welcome! Order below") : called ? "Your table is ready" : (!known ? "Getting your place…" : (n === 0 ? "You’re next" : n + " ahead of you"))),
+    !called && !seated ? el("div", { class: "tiles" }, el("div", {}, el("b", {}, known ? n : "–"), "ahead of you"), el("div", {}, el("b", {}, known ? n * avg : "–"), "min wait (estimate)")) : ""));
+  if (called) root.append(el("div", { class: "card" }, el("h2", {}, "Choose your table"),
+    tables.length ? el("div", { class: "tbs" }, ...tables.map(t => el("button", { class: "tb" + (t.status === "free" ? " free" : ""), disabled: t.status === "free" ? null : "", onclick: () => pick(t.id) }, t.id))) : el("p", { class: "mute" }, "Please ask the host for a table."),
+    el("p", { class: "mute" }, "Green tables are free. Tap one to sit.")));
+  root.append(menuCard());
 }
 </script></body></html>
