@@ -1,0 +1,72 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>QueueGo</title><link rel="stylesheet" href="./style.css"></head>
+<body><main id="app"><div class="card">Connecting…</div></main>
+<script type="module">
+import { auth, db, venue, $, el, speak } from "./app.js";
+import { signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { doc, collection, getDoc, onSnapshot, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const root = $("#app"), KEY = "qg_" + venue;
+const BYE = ["Wishing you the very best. Remember: you are unique and golden. ✨","Go well. The world is better with you in it. 🌍","Be well and stay strong. Every day is a fresh start. 🌅","Thank you for your patience. You are one of a kind. 🌟","Take care. Good things are coming your way. 🍀","Walk gently today. You matter, and you are loved. 💛"];
+let uid = null, started = false, voice = false, vname = "our venue", avg = 6, tk = null, board = [], msg = "", busy = false, unsub = null, last = "";
+const store = { get: () => { try { return localStorage.getItem(KEY); } catch (_) { return null; } }, set: v => { try { localStorage.setItem(KEY, v); } catch (_) {} }, del: () => { try { localStorage.removeItem(KEY); } catch (_) {} } };
+onAuthStateChanged(auth, async u => {
+  if (!u) { try { await signInAnonymously(auth); } catch (_) { msg = "Could not connect. Check your internet and refresh."; draw(); } return; }
+  if (started) return; started = true; uid = u.uid;
+  try { const v = await getDoc(doc(db, "venues", venue)); if (v.exists()) { vname = v.data().name || vname; avg = v.data().avgMin || avg; } } catch (_) {}
+  onSnapshot(doc(db, "venues", venue, "board", "now"), s => { board = s.exists() ? (s.data().waiting || []) : []; notify(); draw(); });
+  const id = store.get(); if (id) watch(id); else draw();
+});
+function watch(id) {
+  if (unsub) unsub();
+  unsub = onSnapshot(doc(db, "venues", venue, "tickets", id), s => {
+    if (!s.exists()) { tk = null; store.del(); } else tk = { id: s.id, ...s.data() };
+    notify(); draw();
+  }, () => { tk = null; store.del(); draw(); });
+}
+function ahead() { return tk ? board.filter(n => n < tk.number).length : 0; }
+function notify() {
+  if (!tk) return;
+  const key = tk.status === "called" ? "called" : (board.includes(tk.number) && ahead() === 0 ? "next" : "wait");
+  if (key === last) return; last = key;
+  if (key === "called") { try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (_) {} speak("It is your turn. Please go to the host stand.", voice); }
+  if (key === "next") speak("You are next. Please be ready.", voice);
+}
+async function join(name, size) {
+  if (busy) return; busy = true; msg = ""; draw();
+  const cref = doc(db, "venues", venue, "counter", "main"), tref = doc(collection(db, "venues", venue, "tickets"));
+  try {
+    await runTransaction(db, async t => {
+      const c = await t.get(cref), n = (c.exists() ? c.data().n : 0) + 1;
+      t.update(cref, { n });
+      t.set(tref, { uid, number: n, name, size, status: "waiting", createdAt: serverTimestamp() });
+    });
+    store.set(tref.id); watch(tref.id); speak("Welcome to " + vname + ". Your ticket is ready.", voice);
+  } catch (e) { msg = "Could not get a ticket. Please try again."; }
+  busy = false; draw();
+}
+function draw() {
+  root.replaceChildren();
+  root.append(el("div", { class: "card" }, el("h1", {}, "Welcome to " + vname), el("p", { class: "mute" }, "Karibu! We’re glad you’re here."),
+    el("button", { class: "s", onclick: () => { voice = !voice; if (voice) speak("Voice is on.", true); draw(); } }, "🔊 Voice " + (voice ? "on" : "off"))));
+  if (msg) root.append(el("div", { class: "err" }, msg));
+  if (!tk) {
+    root.append(el("div", { class: "card" }, el("h2", {}, "Join the waiting list"),
+      el("input", { id: "nm", placeholder: "Your name", maxlength: "40", autocomplete: "given-name" }),
+      el("select", { id: "sz", "aria-label": "Party size" }, ...[1, 2, 3, 4, 5, 6, 8].map(n => el("option", { value: n }, "Party of " + n))),
+      el("button", { class: "p", disabled: busy ? "" : null, onclick: () => join(($("#nm").value || "").trim().slice(0, 40) || "Guest", +$("#sz").value) }, busy ? "Please wait…" : "Get my ticket")));
+    return;
+  }
+  const called = tk.status === "called", done = tk.status === "done";
+  if (done) {
+    root.append(el("div", { class: "card" }, el("p", { class: "big" }, "Thank you, " + tk.name + "."), el("p", {}, BYE[(tk.number - 1) % BYE.length]),
+      el("button", { class: "p", onclick: () => { store.del(); tk = null; last = ""; draw(); } }, "Close")));
+    return;
+  }
+  const known = board.includes(tk.number), n = ahead();
+  root.append(el("div", { class: "card" },
+    el("div", { class: "stub" + (called ? " go" : "") }, el("b", {}, "#" + tk.number), el("span", {}, tk.name, el("br"), "Party of " + tk.size)),
+    el("p", { class: "big" }, called ? "Your table is ready" : (!known ? "Getting your place…" : (n === 0 ? "You’re next" : n + " ahead of you"))),
+    called ? el("p", {}, "Please go to the host stand.") : el("div", { class: "tiles" }, el("div", {}, el("b", {}, known ? n : "–"), "ahead of you"), el("div", {}, el("b", {}, known ? n * avg : "–"), "min wait (estimate)"))));
+}
+</script></body></html>

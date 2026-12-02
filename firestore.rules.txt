@@ -1,0 +1,35 @@
+rules_version = '2';
+// FIRST DRAFT, untested. Test in the Firebase Emulator before going live.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function staff(v) {
+      return request.auth != null &&
+        exists(/databases/$(db)/documents/venues/$(v)/staff/$(request.auth.uid));
+    }
+    match /venues/{v} {
+      // Venue name, welcome note, menu, tables: public to read, staff only to change
+      allow read: if true;
+      allow write: if staff(v);
+      match /staff/{u} { allow read: if request.auth != null && request.auth.uid == u; }
+      // Ticket numbers: anyone signed in (anonymous is fine) may add exactly 1
+      match /counter/main {
+        allow read: if true;
+        allow update: if request.auth != null && request.resource.data.n == resource.data.n + 1;
+        allow write: if staff(v);
+      }
+      // Public board: ticket numbers and stations only, never names
+      match /board/{d} { allow read: if true; allow write: if staff(v); }
+      match /tickets/{t} {
+        allow create: if request.auth != null
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.status == 'waiting'
+          && request.resource.data.number ==
+             getAfter(/databases/$(db)/documents/venues/$(v)/counter/main).data.n;
+        allow read: if request.auth != null && (resource.data.uid == request.auth.uid || staff(v));
+        allow update: if staff(v) || (request.auth != null && resource.data.uid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['order', 'reqs', 'comment', 'tbl']));
+        allow delete: if staff(v);
+      }
+    }
+  }
+}

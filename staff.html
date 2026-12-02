@@ -1,0 +1,51 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>QueueGo staff</title><link rel="stylesheet" href="./style.css"></head>
+<body><main id="app" class="wide"><div class="card">Loading…</div></main>
+<script type="module">
+import { auth, db, venue, $, el } from "./app.js";
+import { signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { doc, collection, getDoc, onSnapshot, query, where, updateDoc, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const root = $("#app");
+let list = [], lastBoard = "", err = "", started = false;
+onAuthStateChanged(auth, async u => {
+  if (!u || u.isAnonymous) { login(); return; }
+  let ok = false;
+  try { ok = (await getDoc(doc(db, "venues", venue, "staff", u.uid))).exists(); } catch (_) {}
+  if (!ok) { err = "This account is not set up as staff for “" + venue + "”."; login(true); return; }
+  if (!started) { started = true; start(); }
+});
+function login(signedIn) {
+  root.replaceChildren(el("div", { class: "card" }, el("h1", {}, "Staff sign in"), err ? el("div", { class: "err" }, err) : "",
+    signedIn ? el("button", { class: "p", onclick: () => signOut(auth) }, "Sign out") : [
+      el("input", { id: "em", type: "email", placeholder: "Email", autocomplete: "username" }),
+      el("input", { id: "pw", type: "password", placeholder: "Password", autocomplete: "current-password" }),
+      el("button", { class: "p", onclick: async () => { err = ""; try { await signInWithEmailAndPassword(auth, $("#em").value.trim(), $("#pw").value); } catch (_) { err = "Wrong email or password."; login(); } } }, "Sign in")
+    ].reduce((d, x) => (d.append(x), d), el("div"))));
+}
+function start() {
+  onSnapshot(query(collection(db, "venues", venue, "tickets"), where("status", "in", ["waiting", "called"])), snap => {
+    list = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.number - b.number);
+    syncBoard(); draw();
+  }, () => { err = "Could not load the queue."; draw(); });
+}
+// Public board = ticket numbers only (no names), so customers can see their position
+function syncBoard() {
+  const nums = list.filter(t => t.status === "waiting").map(t => t.number), key = JSON.stringify(nums);
+  if (key === lastBoard) return; lastBoard = key;
+  setDoc(doc(db, "venues", venue, "board", "now"), { waiting: nums, updatedAt: serverTimestamp() }).catch(() => { err = "Could not update the public board."; draw(); });
+}
+const setStatus = (id, status) => updateDoc(doc(db, "venues", venue, "tickets", id), { status, [status + "At"]: serverTimestamp() }).catch(() => { err = "That update failed."; draw(); });
+function draw() {
+  const waiting = list.filter(t => t.status === "waiting"), next = waiting[0];
+  root.replaceChildren(
+    el("div", { class: "card" }, el("h1", {}, "Host stand: " + venue), err ? el("div", { class: "err" }, err) : "",
+      el("div", { class: "tiles" }, el("div", {}, el("b", {}, waiting.length), "waiting"), el("div", {}, el("b", {}, list.length - waiting.length), "called")),
+      el("button", { class: "p", disabled: next ? null : "", onclick: () => setStatus(next.id, "called") }, next ? "Call next: #" + next.number + " " + next.name : "Nobody waiting"),
+      el("button", { class: "s", style: "margin-top:10px", onclick: () => signOut(auth) }, "Sign out")),
+    el("div", { class: "card" }, el("h2", {}, "Queue"), ...(list.length ? list.map(t => el("div", { class: "row" + (t.status === "called" ? " go" : "") },
+      el("div", {}, el("b", {}, "#" + t.number + " " + t.name), el("div", { class: "mute" }, "Party of " + t.size + (t.status === "called" ? ", called" : ""))),
+      el("div", {}, t.status === "waiting" ? el("button", { onclick: () => setStatus(t.id, "called") }, "Call") : el("button", { onclick: () => setStatus(t.id, "done") }, "Seated, done"),
+        el("button", { class: "s", style: "margin-left:6px", onclick: () => setStatus(t.id, "done") }, t.status === "waiting" ? "Remove" : "No-show")))) : [el("p", { class: "mute" }, "Queue is empty.")])));
+}
+</script></body></html>
