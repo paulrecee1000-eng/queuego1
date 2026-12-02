@@ -1,0 +1,57 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>QueueGo owner</title><link rel="stylesheet" href="./style.css"></head>
+<body><main id="app" class="wide"><div class="card">Loading…</div></main>
+<script type="module">
+import { auth, db, $, el } from "./app.js";
+import { signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { doc, collection, getDoc, getDocs, setDoc, writeBatch, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const root = $("#app");
+let uid = null, err = "", ok = "", venues = [], started = false;
+onAuthStateChanged(auth, async u => {
+  if (!u || u.isAnonymous) { login(); return; }
+  let owner = false;
+  try { owner = (await getDoc(doc(db, "admins", u.uid))).exists(); } catch (_) {}
+  if (!owner) { err = "This account is not an owner account."; login(true); return; }
+  uid = u.uid; if (!started) { started = true; await load(); draw(true); }
+});
+function login(signedIn) {
+  const box = el("div", { class: "card" }, el("h1", {}, "Owner sign in"), err ? el("div", { class: "err" }, err) : "");
+  if (signedIn) box.append(el("button", { class: "p", onclick: () => signOut(auth) }, "Sign out"));
+  else box.append(el("input", { id: "em", type: "email", placeholder: "Email", autocomplete: "username" }), el("input", { id: "pw", type: "password", placeholder: "Password", autocomplete: "current-password" }),
+    el("button", { class: "p", onclick: async () => { err = ""; try { await signInWithEmailAndPassword(auth, $("#em").value.trim(), $("#pw").value); } catch (_) { err = "Wrong email or password."; login(); } } }, "Sign in"));
+  root.replaceChildren(box);
+}
+async function load() { const s = await getDocs(collection(db, "venues")); venues = s.docs.map(d => ({ id: d.id, ...d.data() })); }
+async function create() {
+  const id = ($("#vid").value || "").trim().toLowerCase(), name = ($("#vn").value || "").trim(), type = $("#vt").value;
+  ok = ""; if (!/^[a-z0-9-]{3,30}$/.test(id) || !name) { err = "Use 3 to 30 lowercase letters, numbers or dashes for the ID, and type a name."; draw(true); return; }
+  try {
+    if ((await getDoc(doc(db, "venues", id))).exists()) { err = "That ID is taken. Choose another."; draw(true); return; }
+    const b = writeBatch(db);
+    b.set(doc(db, "venues", id), { name, type, createdAt: serverTimestamp() });
+    b.set(doc(db, "venues", id, "staff", uid), { role: "owner" });
+    b.set(doc(db, "venues", id, "counter", "main"), { n: 0 });
+    await b.commit(); ok = "Created " + name + ". Open its staff page and set it up."; err = ""; await load();
+  } catch (_) { err = "Could not create it. Check the new rules are published."; }
+  draw(true);
+}
+async function addStaff() {
+  const v = $("#sv").value, u = ($("#su").value || "").trim(); ok = "";
+  if (!v || u.length < 20) { err = "Choose a venue and paste the staff user’s UID."; draw(true); return; }
+  try { await setDoc(doc(db, "venues", v, "staff", u), { role: "host" }); ok = "Staff added."; err = ""; } catch (_) { err = "Could not add staff."; }
+  draw(true);
+}
+const link = (label, path) => el("a", { href: new URL(path, location.href).href, target: "_blank", rel: "noopener", style: "display:block;margin:4px 0;word-break:break-all" }, label + ": " + new URL(path, location.href).href);
+function draw(force) {
+  if (!force && ["INPUT", "SELECT"].includes(document.activeElement && document.activeElement.tagName)) return;
+  const kids = [el("div", { class: "card" }, el("h1", {}, "Owner"), el("p", { class: "mute", style: "word-break:break-all" }, "Your UID: " + uid), err ? el("div", { class: "err" }, err) : "", ok ? el("div", { class: "note" }, ok) : "", el("button", { class: "s", onclick: () => signOut(auth) }, "Sign out")),
+    el("div", { class: "card" }, el("h2", {}, "Create a new venue"), el("input", { id: "vid", placeholder: "ID, e.g. mercyhospital (lowercase)", maxlength: "30" }), el("input", { id: "vn", placeholder: "Name patients or customers see", maxlength: "60" }),
+      el("select", { id: "vt", "aria-label": "Type" }, el("option", { value: "restaurant" }, "Restaurant or cafe"), el("option", { value: "hospital" }, "Hospital or clinic")), el("button", { class: "p", onclick: create }, "Create venue")),
+    el("div", { class: "card" }, el("h2", {}, "Add a staff member to a venue"), el("select", { id: "sv", "aria-label": "Venue" }, ...venues.map(v => el("option", { value: v.id }, v.name + " (" + v.id + ")"))), el("input", { id: "su", placeholder: "Staff user’s UID (from Firebase Authentication)" }), el("button", { class: "p", onclick: addStaff }, "Add staff"))];
+  kids.push(el("div", { class: "card" }, el("h2", {}, "Your venues"), ...(venues.length ? venues.map(v => { const h = v.type === "hospital";
+    return el("div", { class: "row", style: "display:block" }, el("b", {}, v.name + " (" + v.id + ")"), el("div", { class: "mute" }, h ? "Hospital" : "Restaurant"),
+      link("Customer page", (h ? "hospital.html" : "index.html") + "?v=" + v.id), link("Staff page", (h ? "hospital-staff.html" : "staff.html") + "?v=" + v.id), link("QR code", "qr.html?v=" + v.id + (h ? "&p=hospital.html" : ""))); }) : [el("p", { class: "mute" }, "No venues yet.")])));
+  root.replaceChildren(...kids);
+}
+</script></body></html>

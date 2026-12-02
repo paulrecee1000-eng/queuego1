@@ -1,0 +1,18 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>QueueGo QR code</title><link rel="stylesheet" href="./style.css"></head>
+<body><main><div class="card" style="text-align:center">
+<h1>Scan to join the queue</h1><p class="mute">Point your phone camera at the code</p>
+<div id="qr" style="display:grid;place-items:center;padding:18px;background:#fff;border-radius:14px;margin:12px 0;min-height:290px"></div>
+<p class="mute" id="u" style="word-break:break-all"></p>
+<button class="s" onclick="window.print()">Print this code</button>
+</div></main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+const v = new URLSearchParams(location.search).get("v") || "mercy";
+const pg = new URLSearchParams(location.search).get("p") === "hospital.html" ? "hospital.html" : "";
+const url = new URL("./" + pg + "?v=" + encodeURIComponent(v), location.href).href;
+document.getElementById("u").textContent = url;
+try { new QRCode(document.getElementById("qr"), { text: url, width: 260, height: 260, correctLevel: QRCode.CorrectLevel.M }); }
+catch (e) { document.getElementById("qr").textContent = "Could not load the QR code. Check your internet and refresh."; }
+</script></body></html>
