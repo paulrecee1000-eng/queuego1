@@ -10,9 +10,10 @@ const root = $("#app");
 let uid = null, err = "", ok = "", venues = [], started = false;
 onAuthStateChanged(auth, async u => {
   if (!u || u.isAnonymous) { login(); return; }
-  let owner = false;
-  try { owner = (await getDoc(doc(db, "admins", u.uid))).exists(); } catch (_) {}
-  if (!owner) { err = "This account is not an owner account."; login(true); return; }
+  let owner = false, why = "";
+  try { owner = (await getDoc(doc(db, "admins", u.uid))).exists(); if (!owner) why = "No record found in the admins collection for UID " + u.uid + " (signed in as " + u.email + ")."; }
+  catch (e) { why = "The rules blocked reading admins (" + (e.code || "error") + "). The new rules are probably not published."; }
+  if (!owner) { err = why; login(true); return; }
   uid = u.uid; if (!started) { started = true; await load(); draw(true); }
 });
 function login(signedIn) {
