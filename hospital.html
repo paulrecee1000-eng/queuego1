@@ -1,0 +1,79 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>QueueGo Hospital</title><link rel="stylesheet" href="./style.css"></head>
+<body><main id="app"><div class="card">Connecting…</div></main>
+<script type="module">
+import { auth, db, venue, $, el, speak } from "./app.js";
+import { signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { doc, collection, getDoc, onSnapshot, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const root = $("#app"), KEY = "qh_" + venue;
+const BYE = ["Wishing you the very best. Remember: you are unique and golden. ✨","Go well. The world is better with you in it. 🌍","Be well and stay strong. Every day is a fresh start. 🌅","Thank you for your patience. You are one of a kind. 🌟","Take care. Good things are coming your way. 🍀","Walk gently today. You matter, and you are loved. 💛"];
+let uid = null, started = false, voice = false, hname = "our hospital", tk = null, board = {}, st = {}, msg = "", note = "", busy = false, unsub = null, last = "";
+const store = { get: () => { try { return localStorage.getItem(KEY); } catch (_) { return null; } }, set: v => { try { localStorage.setItem(KEY, v); } catch (_) {} }, del: () => { try { localStorage.removeItem(KEY); } catch (_) {} } };
+onAuthStateChanged(auth, async u => {
+  if (!u) { try { await signInAnonymously(auth); } catch (_) { msg = "Could not connect. Check your internet and refresh."; draw(); } return; }
+  if (started) return; started = true; uid = u.uid;
+  try { const v = await getDoc(doc(db, "venues", venue)); if (v.exists()) hname = v.data().hospitalName || hname; } catch (_) {}
+  onSnapshot(doc(db, "venues", venue, "board", "hospital"), s => { board = s.exists() ? (s.data().byStation || {}) : {}; notify(); draw(); });
+  onSnapshot(collection(db, "venues", venue, "stations"), s => { st = {}; s.docs.forEach(d => st[d.id] = d.data()); draw(); });
+  const id = store.get(); if (id) watch(id); else draw();
+});
+function watch(id) {
+  if (unsub) unsub();
+  unsub = onSnapshot(doc(db, "venues", venue, "tickets", id), s => {
+    if (!s.exists()) { tk = null; store.del(); } else tk = { id: s.id, ...s.data() };
+    notify(); draw();
+  }, () => { tk = null; store.del(); draw(); });
+}
+const pos = () => tk ? (board[tk.station] || []).indexOf(tk.number) : -1;
+function say(x) { note = x; speak(x, voice); draw(true); setTimeout(() => { note = ""; draw(); }, 6000); }
+function notify() {
+  if (!tk || tk.status === "done") return;
+  const p = pos(); if (p < 0) return;
+  const key = tk.station + "|" + tk.route.length + "|" + (p === 0 ? "turn" : p === 1 ? "next" : "wait");
+  if (key === last) return; last = key;
+  const room = (st[tk.station] || {}).room || "";
+  if (p === 0) { try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (_) {} speak("It is your turn. Please go to " + tk.station + ", " + room + ".", voice); }
+  else if (p === 1) speak("You are next at " + tk.station + ". Please be ready.", voice);
+  else if (tk.route.length > 1) speak("Please go to " + tk.station + ", " + room + ".", voice);
+}
+async function join(name) {
+  if (busy) return; busy = true; msg = ""; draw(true);
+  const cref = doc(db, "venues", venue, "counter", "main"), tref = doc(collection(db, "venues", venue, "tickets"));
+  try {
+    await runTransaction(db, async t => {
+      const c = await t.get(cref), n = (c.exists() ? c.data().n : 0) + 1;
+      t.update(cref, { n });
+      t.set(tref, { uid, number: n, name, kind: "hospital", status: "active", station: "Reception", route: ["Reception"], back: [], at: Date.now(), createdAt: serverTimestamp() });
+    });
+    store.set(tref.id); watch(tref.id); speak("Welcome to " + hname + ". Please go to reception.", voice);
+  } catch (e) { msg = "Could not get a ticket. Please try again."; }
+  busy = false; draw(true);
+}
+function draw(force) {
+  if (!force && ["INPUT", "SELECT"].includes(document.activeElement && document.activeElement.tagName)) return;
+  root.replaceChildren();
+  root.append(el("div", { class: "card" }, el("h1", {}, "Welcome to " + hname), el("p", { class: "mute" }, "We’re glad you’re here and will take good care of you."),
+    el("button", { class: "s", onclick: () => { voice = !voice; if (voice) speak("Voice is on.", true); draw(true); } }, "🔊 Voice " + (voice ? "on" : "off"))));
+  if (note) root.append(el("div", { class: "note" }, note));
+  if (msg) root.append(el("div", { class: "err" }, msg));
+  if (!tk) {
+    root.append(el("div", { class: "card" }, el("h2", {}, "Join the queue"), el("input", { id: "nm", placeholder: "Your name", maxlength: "40", autocomplete: "given-name" }),
+      el("button", { class: "p", disabled: busy ? "" : null, onclick: () => join(($("#nm").value || "").trim().slice(0, 40) || "Patient") }, busy ? "Please wait…" : "Get my ticket")));
+    return;
+  }
+  if (tk.status === "done") {
+    root.append(el("div", { class: "card" }, el("p", { class: "big" }, "Thank you, " + tk.name + "."), el("p", {}, BYE[(tk.number - 1) % BYE.length]),
+      el("button", { class: "p", onclick: () => { store.del(); tk = null; last = ""; draw(true); } }, "Close")));
+    return;
+  }
+  const S = st[tk.station] || { room: "", min: 6 }, p = pos(), L = tk.route.length - 1;
+  root.append(el("div", { class: "card" },
+    el("div", { class: "stub" + (p === 0 ? " go" : "") }, el("b", {}, "#" + tk.number), el("span", {}, tk.name, el("br"), tk.station)),
+    el("p", { class: "big" }, p < 0 ? "Getting your place…" : p === 0 ? "It’s your turn. Go to " + S.room : p === 1 ? "You’re next" : p + " ahead of you"),
+    el("div", { class: "tiles" }, el("div", {}, el("b", {}, p < 0 ? "–" : p), "ahead at " + tk.station), el("div", {}, el("b", {}, p < 0 ? "–" : p * (S.min || 6)), "min wait (estimate)"))));
+  root.append(el("div", { class: "card" }, el("h2", {}, "Your journey"),
+    ...tk.route.map((r, i) => el("div", { class: "row" + (i === L ? " go" : "") }, el("span", {}, (i < L ? "✓ " : ((st[r] || {}).ic || "📍") + " ") + r + (i === L ? " (you are here)" : "")), el("span", { class: "mute" }, (st[r] || {}).room || ""))),
+    el("p", { class: "mute" }, "Your next stop appears here when the staff decide it.")));
+}
+</script></body></html>
