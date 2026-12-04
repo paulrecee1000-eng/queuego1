@@ -8,7 +8,7 @@ import { signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/f
 import { doc, collection, getDoc, onSnapshot, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 const root = $("#app"), KEY = "qh_" + venue;
 const BYE = ["Wishing you the very best. Remember: you are unique and golden. ✨","Go well. The world is better with you in it. 🌍","Be well and stay strong. Every day is a fresh start. 🌅","Thank you for your patience. You are one of a kind. 🌟","Take care. Good things are coming your way. 🍀","Walk gently today. You matter, and you are loved. 💛"];
-let uid = null, started = false, voice = false, hname = "our hospital", tk = null, board = {}, st = {}, msg = "", note = "", busy = false, unsub = null, last = "";
+let appt = null, uid = null, started = false, voice = false, hname = "our hospital", tk = null, board = {}, st = {}, msg = "", note = "", busy = false, unsub = null, last = "";
 const store = { get: () => { try { return localStorage.getItem(KEY); } catch (_) { return null; } }, set: v => { try { localStorage.setItem(KEY, v); } catch (_) {} }, del: () => { try { localStorage.removeItem(KEY); } catch (_) {} } };
 onAuthStateChanged(auth, async u => {
   if (!u) { try { await signInAnonymously(auth); } catch (_) { msg = "Could not connect. Check your internet and refresh."; draw(); } return; }
@@ -16,6 +16,7 @@ onAuthStateChanged(auth, async u => {
   try { const v = await getDoc(doc(db, "venues", venue)); if (v.exists()) hname = v.data().hospitalName || v.data().name || hname; } catch (_) {}
   onSnapshot(doc(db, "venues", venue, "board", "hospital"), s => { board = s.exists() ? (s.data().byStation || {}) : {}; notify(); draw(); });
   onSnapshot(collection(db, "venues", venue, "stations"), s => { st = {}; s.docs.forEach(d => st[d.id] = d.data()); draw(); });
+  onSnapshot(doc(db, "venues", venue, "appointments", uid), s => { appt = s.exists() ? s.data() : null; draw(); }, () => {});
   const id = store.get(); if (id) watch(id); else draw();
 });
 function watch(id) {
@@ -30,10 +31,10 @@ function say(x) { note = x; speak(x, voice); draw(true); setTimeout(() => { note
 function notify() {
   if (!tk || tk.status === "done") return;
   const p = pos(); if (p < 0) return;
-  const key = tk.station + "|" + tk.route.length + "|" + (p === 0 ? "turn" : p === 1 ? "next" : "wait");
+  const key = tk.station + "|" + tk.route.length + "|" + (tk.serving ? "turn" : p === 1 ? "next" : "wait");
   if (key === last) return; last = key;
   const room = (st[tk.station] || {}).room || "";
-  if (p === 0) { try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (_) {} speak("It is your turn. Please go to " + tk.station + ", " + room + ".", voice); }
+  if (tk.serving) { try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (_) {} speak("It is your turn. Please go to " + tk.station + ", " + room + ".", voice); }
   else if (p === 1) speak("You are next at " + tk.station + ". Please be ready.", voice);
   else if (tk.route.length > 1) speak("Please go to " + tk.station + ", " + room + ".", voice);
 }
@@ -44,11 +45,16 @@ async function join(name) {
     await runTransaction(db, async t => {
       const c = await t.get(cref), n = (c.exists() ? c.data().n : 0) + 1;
       t.update(cref, { n });
-      t.set(tref, { uid, number: n, name, kind: "hospital", status: "active", station: "Reception", route: ["Reception"], back: [], at: Date.now(), createdAt: serverTimestamp() });
+      t.set(tref, { uid, number: n, name, kind: "hospital", status: "active", serving: false, charges: [], station: "Reception", route: ["Reception"], back: [], at: Date.now(), createdAt: serverTimestamp() });
     });
     store.set(tref.id); watch(tref.id); speak("Welcome to " + hname + ". Please go to reception.", voice);
   } catch (e) { msg = "Could not get a ticket. Please try again."; }
   busy = false; draw(true);
+}
+function billCard() {
+  const c = tk.charges || [], tot = c.reduce((a, x) => a + (+x.amount || 0), 0);
+  return el("div", { class: "card" }, el("h2", {}, "Your bill so far"), ...(c.length ? c.map(x => el("div", { class: "row" }, el("span", {}, x.label, el("span", { class: "mute" }, " (" + x.station + ")")), el("b", {}, "KSh " + x.amount))) : [el("p", { class: "mute" }, "No charges yet.")]),
+    el("div", { class: "row" }, el("b", {}, "Total" + (tk.paid ? " (paid)" : "")), el("b", {}, "KSh " + tot)));
 }
 function draw(force) {
   if (!force && ["INPUT", "SELECT"].includes(document.activeElement && document.activeElement.tagName)) return;
@@ -57,6 +63,7 @@ function draw(force) {
     el("button", { class: "s", onclick: () => { voice = !voice; if (voice) speak("Voice is on.", true); draw(true); } }, "🔊 Voice " + (voice ? "on" : "off"))));
   if (note) root.append(el("div", { class: "note" }, note));
   if (msg) root.append(el("div", { class: "err" }, msg));
+  if (appt && appt.date >= new Date().toLocaleDateString("en-CA")) root.append(el("div", { class: "note" }, "Reminder: you have an appointment " + (appt.date === new Date().toLocaleDateString("en-CA") ? "today" : "on " + appt.date) + (appt.time ? " at " + appt.time : "") + (appt.with ? " with " + appt.with : "") + "."));
   if (!tk) {
     root.append(el("div", { class: "card" }, el("h2", {}, "Join the queue"), el("input", { id: "nm", placeholder: "Your name", maxlength: "40", autocomplete: "given-name" }),
       el("button", { class: "p", disabled: busy ? "" : null, onclick: () => join(($("#nm").value || "").trim().slice(0, 40) || "Patient") }, busy ? "Please wait…" : "Get my ticket")));
@@ -69,11 +76,12 @@ function draw(force) {
   }
   const S = st[tk.station] || { room: "", min: 6 }, p = pos(), L = tk.route.length - 1;
   root.append(el("div", { class: "card" },
-    el("div", { class: "stub" + (p === 0 ? " go" : "") }, el("b", {}, "#" + tk.number), el("span", {}, tk.name, el("br"), tk.station)),
-    el("p", { class: "big" }, p < 0 ? "Getting your place…" : p === 0 ? "It’s your turn. Go to " + S.room : p === 1 ? "You’re next" : p + " ahead of you"),
-    el("div", { class: "tiles" }, el("div", {}, el("b", {}, p < 0 ? "–" : p), "ahead at " + tk.station), el("div", {}, el("b", {}, p < 0 ? "–" : p * (S.min || 6)), "min wait (estimate)"))));
+    el("div", { class: "stub" + (tk.serving ? " go" : "") }, el("b", {}, "#" + tk.number), el("span", {}, tk.name, el("br"), tk.station)),
+    el("p", { class: "big" }, tk.serving ? "It’s your turn. Go to " + S.room : p < 0 ? "Getting your place…" : p === 1 ? "You’re next" : p === 0 ? "Please wait to be called" : p + " ahead of you"),
+    el("div", { class: "tiles" }, el("div", {}, el("b", {}, p < 0 ? "–" : p), (tk.station === "Cashier" ? "receipts ahead" : "ahead at " + tk.station)), el("div", {}, el("b", {}, p < 0 ? "–" : p * (S.min || 6)), "min wait (estimate)"))));
   root.append(el("div", { class: "card" }, el("h2", {}, "Your journey"),
     ...tk.route.map((r, i) => el("div", { class: "row" + (i === L ? " go" : "") }, el("span", {}, (i < L ? "✓ " : ((st[r] || {}).ic || "📍") + " ") + r + (i === L ? " (you are here)" : "")), el("span", { class: "mute" }, (st[r] || {}).room || ""))),
     el("p", { class: "mute" }, "Your next stop appears here when the staff decide it.")));
+  root.append(billCard());
 }
 </script></body></html>
