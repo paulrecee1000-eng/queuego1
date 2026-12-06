@@ -10,12 +10,18 @@ main.wide{max-width:1280px}.stats{display:grid;grid-template-columns:repeat(auto
 .av{width:36px;height:36px;border-radius:50%;background:var(--tk);color:#14213d;display:grid;place-items:center;font-weight:700;font-size:13px;flex:none}
 .chip{font-size:12px;border-radius:999px;padding:2px 8px;border:1px solid var(--line);color:var(--mute);white-space:nowrap}
 .hd{display:flex;gap:8px;align-items:center}.in{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}.in input,.in select{margin:0;flex:1 1 80px;padding:9px}
+.live{color:var(--ok);font-weight:600;font-size:13px}.live::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-right:6px;animation:bl 1.4s infinite}
+@keyframes bl{50%{opacity:.25}}@media(prefers-reduced-motion:reduce){.live::before{animation:none}}
+.chip.bad{background:#fde8e8;color:#7a1d1d;border-color:#f3b4b4}.chip.warn{background:#fff1cc;color:#6b4a00;border-color:#f0d98a}
+.alert{padding:10px 12px;border-radius:10px;margin:6px 0;font-size:14px}.alert.bad{background:#fde8e8;color:#7a1d1d}.alert.warn{background:#fff1cc;color:#6b4a00}.alert.ok{background:#dff5ea;color:#0d5c3e}
+@media(prefers-color-scheme:dark){.chip.bad,.alert.bad{background:#3b1a1a;color:#ffd5d5}.chip.warn,.alert.warn{background:#3a2f0f;color:#ffe3a0}.alert.ok{background:#12332f;color:#b6f2d6}}
+.bar{display:flex;align-items:center;gap:8px;margin:5px 0;font-size:14px}.bar span{width:110px;flex:none}.bt{flex:1;height:10px;background:var(--line);border-radius:9px;overflow:hidden}.bt i{display:block;height:100%;background:var(--tk);border-radius:9px}
 </style></head>
 <body><main id="app" class="wide"><div class="card">Loading…</div></main>
 <script type="module">
 import { auth, db, venue, $, el } from "./app.js";
 import { signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { doc, collection, getDoc, onSnapshot, query, where, updateDoc, setDoc, deleteDoc, writeBatch, arrayUnion, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { doc, collection, getDoc, onSnapshot, query, where, updateDoc, setDoc, deleteDoc, writeBatch, runTransaction, arrayUnion, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 const root = $("#app"), V = (...p) => [db, "venues", venue, ...p];
 const TESTS = ["Lab", "X-ray", "Ultrasound", "CT scan", "MRI scan"], SPEC = ["Dentist", "Orthopedic", "Children clinic", "ENT", "Eye clinic", "Gynaecologist", "Urologist"];
 const REF = [...TESTS, "Pharmacy", "SHA desk", "Finish"];
@@ -24,7 +30,7 @@ const SEED = [["Reception", "Main reception", 3, "🛎️", ["Nurse"]], ["Nurse"
   ["Lab", "Lab, ground floor", 6, "🧪", ["Doctor"], 1], ["X-ray", "Room 4, first floor", 8, "🩻", ["Doctor"], 1], ["Ultrasound", "Imaging, Room 5", 10, "📡", ["Doctor"], 1], ["CT scan", "Imaging, Room 6", 15, "🧠", ["Doctor"], 1], ["MRI scan", "Imaging, Room 7", 20, "🧲", ["Doctor"], 1], ["SHA desk", "Reception, SHA desk", 6, "🪪", ["Doctor"], 1],
   ["Pharmacy", "Pharmacy, ground floor", 5, "💊", ["Cashier"]], ["Cashier", "Cashier, ground floor", 3, "💳", ["Collect drugs"]], ["Collect drugs", "Pharmacy collection window", 2, "📦", ["Finish"]]];
 const today = () => new Date().toLocaleDateString("en-CA"), startDay = () => new Date().setHours(0, 0, 0, 0);
-let act = [], done = [], appts = [], stations = [], flt = "", err = "", lastBoard = "", started = false, hname = "", openIds = new Set();
+let sound = false, loaded = false, drugs = [], mach = [], act = [], done = [], appts = [], stations = [], flt = "", err = "", lastBoard = "", started = false, hname = "", openIds = new Set();
 onAuthStateChanged(auth, async u => {
   if (!u || u.isAnonymous) { login(); return; }
   let ok = false;
@@ -42,10 +48,12 @@ function login(signedIn) {
 const hosp = s => s.docs.map(d => ({ id: d.id, ...d.data() })).filter(t => t.kind === "hospital");
 function start() {
   getDoc(doc(...V())).then(s => { if (s.exists()) hname = s.data().hospitalName || s.data().name || ""; draw(true); }).catch(() => {});
-  onSnapshot(query(collection(...V("tickets")), where("status", "==", "active")), s => { act = hosp(s).sort((a, b) => a.at - b.at); syncBoard(); draw(); }, () => { err = "Could not load patients."; draw(); });
+  onSnapshot(query(collection(...V("tickets")), where("status", "==", "active")), s => { const n0 = act.length; act = hosp(s).sort((a, b) => a.at - b.at); if (sound && loaded && act.length > n0) beep(); loaded = true; syncBoard(); draw(); }, () => { err = "Could not load patients."; draw(); });
   onSnapshot(query(collection(...V("tickets")), where("doneAt", ">=", startDay())), s => { done = hosp(s).sort((a, b) => b.doneAt - a.doneAt); draw(); }, () => {});
   onSnapshot(query(collection(...V("appointments")), where("date", "==", today())), s => { appts = s.docs.map(d => ({ id: d.id, ...d.data() })); draw(); }, () => {});
   onSnapshot(collection(...V("stations")), s => { stations = s.docs.map(d => ({ id: d.id, ...d.data() })); draw(); });
+  onSnapshot(collection(...V("drugs")), s => { drugs = s.docs.map(d => ({ id: d.id, ...d.data() })); draw(); }, () => {});
+  onSnapshot(collection(...V("machines")), s => { mach = s.docs.map(d => d.data()); draw(); }, () => {});
   setInterval(() => draw(), 30000);
 }
 function syncBoard() {
@@ -73,8 +81,22 @@ function addRoom() {
   const b = writeBatch(db); b.set(doc(...V("stations", n)), { room, min: 10, ic: "🚪", next: REF, ret: false });
   ["Nurse", "Doctor"].forEach(k => b.update(doc(...V("stations", k)), { next: arrayUnion(n) })); b.commit().catch(fail);
 }
-const head = (t, chip) => el("div", { class: "hd" }, el("div", { class: "av" }, ini(t.name)), el("div", { style: "flex:1;min-width:0" }, el("b", {}, t.name), el("div", { class: "mute" }, "#" + t.number + " · " + t.station)), chip ? el("span", { class: "chip" }, chip) : "");
+const head = (t, chip) => el("div", { class: "hd" }, el("div", { class: "av" }, ini(t.name)), el("div", { style: "flex:1;min-width:0" }, el("b", {}, t.name), el("div", { class: "mute" }, "#" + t.number + " · " + t.station)), chip ? el("span", { class: "chip" + (parseInt(chip) > 30 ? " bad" : parseInt(chip) > 15 ? " warn" : "") }, chip) : "");
 function box(id, title, ...kids) { const d = el("details", { ontoggle: e => { e.target.open ? openIds.add(id) : openIds.delete(id); } }, el("summary", { class: "mute" }, title), ...kids); if (openIds.has(id)) d.open = true; return d; }
+async function dispense(t) {
+  const id = $("#dd" + t.id).value, n = Number(val("#dn" + t.id)); if (!id || !(n > 0)) return;
+  const dref = doc(...V("drugs", id)), tref = doc(...V("tickets", t.id));
+  try {
+    await runTransaction(db, async tr => {
+      const snap = await tr.get(dref); if (!snap.exists()) throw new Error("gone");
+      const d = snap.data(), q = +d.qty || 0; if (q < n) throw new Error("stock");
+      tr.update(dref, { qty: q - n, updatedAt: Date.now() });
+      tr.update(tref, { charges: arrayUnion({ station: t.station, label: d.name + " × " + n, amount: (+d.price || 0) * n, at: Date.now() }), dispensed: arrayUnion({ drug: d.name, qty: n, at: Date.now() }) });
+    });
+    err = "";
+  } catch (e) { err = e.message === "stock" ? "Not enough stock for that amount." : "Could not dispense. Try again."; }
+  draw(true);
+}
 function waiting(t) { return el("div", { class: "pc" }, head(t, mins(t) + " min"), el("div", { class: "in" }, btn("Call in", () => tu(t, { serving: true }), "p"))); }
 function consult(t) {
   const S = stn(t.station), cash = t.station === "Cashier", tot = total(t), pv = t.route[t.route.length - 2], k = t.id;
@@ -86,6 +108,12 @@ function consult(t) {
       btn("Add cost", () => { const label = val("#cl" + k), amount = Number(val("#ca" + k)); if (!label || !(amount >= 0) || val("#ca" + k) === "") return; tu(t, { charges: arrayUnion({ station: t.station, label, amount, at: Date.now() }) }); }, "s")));
   if (t.station === "Nurse") c.append(el("div", { class: "in" }, ...[["vw", "Weight kg"], ["vb", "BP 120/80"], ["vt", "Temp °C"]].map(([i, ph]) => el("input", { id: i + k, placeholder: ph, maxlength: "12" })),
     btn("Save vitals", () => { const w = val("#vw" + k), b = val("#vb" + k), x = val("#vt" + k); tu(t, { vit: [w && w + " kg", b && "BP " + b, x && x + "°C"].filter(Boolean).join(", ") }); }, "s")));
+  if (t.station === "Pharmacy") {
+    const av = drugs.filter(d => (+d.qty || 0) > 0).sort((a, b) => a.name.localeCompare(b.name));
+    c.append(el("div", { class: "in" }, av.length ? el("select", { id: "dd" + k, "aria-label": "Drug" }, ...av.map(d => el("option", { value: d.id }, d.name + ", KSh " + (d.price || 0) + " (" + d.qty + " left)"))) : el("span", { class: "mute" }, "No drugs in stock. Add stock in Reports and stock."),
+      av.length ? el("input", { id: "dn" + k, type: "number", min: "1", placeholder: "Qty" }) : "", av.length ? btn("Dispense", () => dispense(t), "s") : ""));
+  }
+  if ((t.station === "Pharmacy" || t.station === "Collect drugs") && (t.dispensed || []).length) c.append(el("div", { class: "mute" }, (t.station === "Pharmacy" ? "Dispensed: " : "Hand over: ") + t.dispensed.map(x => x.qty + "× " + x.drug).join(", ")));
   if (cash && tot > 0 && !t.paid) c.append(el("div", { class: "in" }, btn("Mark paid (KSh " + tot + ")", () => tu(t, { paid: true, paidAt: Date.now() }), "p")));
   const go = opts.length > 1 ? el("select", { id: "d" + k, "aria-label": "Send to" }, ...opts.map(x => el("option", { value: x }, x === "Finish" ? "Finish visit" : x))) : null;
   c.append(el("div", { class: "in" }, go || "", btn(opts.length > 1 ? "Send" : (opts[0] === "Finish" ? "Finish visit" : (S.ret ? "Send back to " : "Send to ") + opts[0]), () => send(t, go ? $("#d" + k).value : opts[0]), "", blocked || !opts.length)), blocked ? el("div", { class: "mute" }, "Mark paid first.") : "");
@@ -96,15 +124,29 @@ function consult(t) {
 const seen = t => el("div", { class: "pc" }, head(t, "KSh " + total(t) + (t.paid ? " paid" : "")));
 const exp = a => el("div", { class: "pc" }, el("div", { class: "hd" }, el("div", { class: "av" }, ini(a.name)), el("div", { style: "flex:1" }, el("b", {}, a.name), el("div", { class: "mute" }, (a.time || "") + (a.with ? " · " + a.with : ""))), btn("Remove", () => deleteDoc(doc(...V("appointments", a.id))).catch(fail), "s")));
 const col = (title, n, kids, sub) => el("div", { class: "col" }, el("h2", {}, el("span", {}, title), el("span", { class: "chip" }, n)), sub ? el("div", { class: "mute", style: "margin:0 4px 8px" }, sub) : "", ...(kids.length ? kids : [el("p", { class: "mute", style: "padding:4px" }, "Nobody here.")]));
+function beep() { try { const c = new (window.AudioContext || window.webkitAudioContext)(), o = c.createOscillator(), g = c.createGain(); o.connect(g); g.connect(c.destination); o.frequency.value = 880; g.gain.value = 0.08; o.start(); setTimeout(() => { o.stop(); c.close(); }, 180); } catch (_) {} }
+function insights() {
+  const al = [], long = act.filter(t => !t.serving && mins(t) > 30), by = {}; act.forEach(t => by[t.station] = (by[t.station] || 0) + 1);
+  if (long.length) al.push(["bad", "⏱️ " + long.length + " patient" + (long.length > 1 ? "s" : "") + " waiting over 30 min: " + long.slice(0, 3).map(t => t.name + " (" + t.station + ")").join(", ")]);
+  const top = Object.entries(by).sort((a, b) => b[1] - a[1])[0]; if (top && top[1] >= 4) al.push(["warn", "👥 Busiest: " + top[0] + " has " + top[1] + " patients"]);
+  const low = drugs.filter(d => (+d.qty || 0) <= (+d.reorder || 0)), ex = drugs.filter(d => d.expiry && (new Date(d.expiry) - Date.now()) / 864e5 <= 60), bad = mach.filter(m => m.status === "needs_repair" || m.status === "out");
+  if (low.length) al.push(["warn", "💊 Low stock: " + low.slice(0, 4).map(d => d.name).join(", ") + (low.length > 4 ? " and more" : "")]);
+  if (ex.length) al.push(["warn", "📅 " + ex.length + " drug" + (ex.length > 1 ? "s" : "") + " expired or expiring soon"]);
+  if (bad.length) al.push(["bad", "🔧 Needs repair: " + bad.map(m => m.name).join(", ")]);
+  const max = Math.max(1, ...Object.values(by));
+  return el("div", { class: "card" }, el("h2", {}, "Live insights"), ...(al.length ? al.map(([c, x]) => el("div", { class: "alert " + c }, x)) : [el("div", { class: "alert ok" }, "All clear. No long waits, low stock or broken machines.")]),
+    Object.keys(by).length ? el("div", { style: "margin-top:10px" }, el("h2", {}, "Queue by station"), ...Object.entries(by).sort((a, b) => b[1] - a[1]).map(([n, c]) => el("div", { class: "bar" }, el("span", {}, n), el("div", { class: "bt" }, el("i", { style: "width:" + (c / max * 100) + "%" })), el("b", {}, c)))) : "");
+}
 function draw(force) {
   if (!force && ["INPUT", "SELECT"].includes(document.activeElement && document.activeElement.tagName)) return;
   const h = new Date().getHours(), f = flt ? act.filter(t => t.station === flt) : act, wait = f.filter(t => !t.serving), cons = f.filter(t => t.serving);
   const here = new Set([...act, ...done].map(t => t.uid)), exps = appts.filter(a => !here.has(a.id));
   const avg = wait.length ? Math.round(wait.reduce((a, t) => a + mins(t), 0) / wait.length) : 0, billed = [...act, ...done].reduce((a, t) => a + total(t), 0);
-  const kids = [el("div", { class: "card" }, el("div", { class: "hd", style: "justify-content:space-between;flex-wrap:wrap" }, el("div", {}, el("h1", {}, (h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening")), el("p", { class: "mute" }, new Date().toDateString() + (hname ? " · " + hname : ""))), el("div", { class: "in" }, el("a", { href: "./manage.html?v=" + venue, class: "chip", style: "padding:10px 14px;text-decoration:none" }, "Reports and stock"), btn("Sign out", () => signOut(auth), "s"))),
+  const kids = [el("div", { class: "card" }, el("div", { class: "hd", style: "justify-content:space-between;flex-wrap:wrap" }, el("div", {}, el("h1", {}, (h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening")), el("p", { class: "mute" }, new Date().toDateString() + (hname ? " · " + hname : ""), " ", el("span", { class: "live" }, "Live " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })))), el("div", { class: "in" }, el("a", { href: "./manage.html?v=" + venue, class: "chip", style: "padding:10px 14px;text-decoration:none" }, "Reports and stock"), btn(sound ? "🔔 Sound on" : "🔕 Sound off", () => { sound = !sound; if (sound) beep(); draw(true); }, "s"), btn("Sign out", () => signOut(auth), "s"))),
     err ? el("div", { class: "err" }, err) : "",
     el("div", { class: "stats" }, ...[[appts.length, "Appointments today"], [act.length, "Patients in hospital"], [avg, "Avg wait, min (waiting)"], [done.length, "Seen today"], ["KSh " + billed, "Billed today"]].map(([n, l]) => el("div", { class: "stat" }, el("b", {}, n), el("span", {}, l)))),
     stations.length ? el("select", { "aria-label": "Station", onchange: e => { flt = e.target.value; draw(true); } }, el("option", { value: "" }, "All stations"), ...stations.map(s => { const o = el("option", { value: s.id }, (s.ic || "") + " " + s.id + " (" + act.filter(t => t.station === s.id).length + ")"); if (s.id === flt) o.selected = true; return o; })) : "")];
+  if (stations.length) kids.push(insights());
   if (!stations.length) kids.push(el("div", { class: "card" }, el("p", {}, "No hospital stations yet."), btn("Set up hospital stations", seed, "p")));
   else kids.push(el("div", { class: "board" }, col("Expected", exps.length, exps.map(exp)), col("Waiting room", wait.length, wait.map(waiting), wait.length + " waiting"), col("In consult", cons.length, cons.map(consult)), col("Seen", done.length, done.slice(0, 20).map(seen))));
   const mm = box("mm", "Add a visiting room and hospital name", el("input", { id: "rn", placeholder: "Room name, e.g. Eye clinic 2" }), el("input", { id: "rl", placeholder: "Where, e.g. Block B, Room 12" }), btn("Add room", addRoom, "p"),
