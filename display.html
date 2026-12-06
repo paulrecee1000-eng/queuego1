@@ -1,0 +1,36 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Now serving</title><link rel="stylesheet" href="./style.css">
+<style>body{font-size:20px}main{max-width:1600px}.top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px;margin-bottom:16px}
+#clock{font-size:36px;font-weight:700}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}
+.st{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:20px}.st h2{font-size:22px;color:var(--ink);margin:0}.num{font-size:72px;font-weight:800;line-height:1.1;color:var(--ok);margin:10px 0}.num.none{color:var(--mute);font-size:40px}
+.q{font-size:24px;color:var(--mute)}#qr{background:#fff;padding:10px;border-radius:12px;width:max-content}.side{display:flex;gap:16px;align-items:center}</style></head>
+<body><main>
+<div class="top"><div><h1 id="nm" style="font-size:40px">Now serving</h1><p class="mute" id="sub">Please listen for your number</p></div>
+<div class="side"><button class="s" id="snd">🔇 Sound off</button><div id="qr"></div><div id="clock"></div></div></div>
+<div id="grid" class="grid"></div></main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script type="module">
+import { db, venue, $, el, speak } from "./app.js";
+import { doc, collection, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+let st = {}, b = { byStation: {}, serving: {} }, sound = false, prev = {};
+getDoc(doc(db, "venues", venue)).then(s => { if (s.exists()) { $("#nm").textContent = s.data().hospitalName || s.data().name || "Now serving"; document.title = $("#nm").textContent; } }).catch(() => {});
+onSnapshot(collection(db, "venues", venue, "stations"), s => { st = {}; s.docs.forEach(d => st[d.id] = d.data()); draw(); });
+onSnapshot(doc(db, "venues", venue, "board", "hospital"), s => { b = s.exists() ? { byStation: s.data().byStation || {}, serving: s.data().serving || {} } : b; announce(); draw(); });
+try { new QRCode($("#qr"), { text: new URL("./hospital.html?v=" + encodeURIComponent(venue), location.href).href, width: 110, height: 110 }); } catch (_) {}
+$("#snd").onclick = () => { sound = !sound; $("#snd").textContent = sound ? "🔊 Sound on" : "🔇 Sound off"; if (sound) speak("Sound is on.", true); };
+const tick = () => { $("#clock").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); }; tick(); setInterval(tick, 10000);
+function announce() {
+  for (const [s, nums] of Object.entries(b.serving)) { const old = prev[s] || []; nums.filter(n => !old.includes(n)).forEach(n => speak("Number " + n + ", please go to " + s + (st[s] && st[s].room ? ", " + st[s].room : "") + ".", sound)); }
+  prev = JSON.parse(JSON.stringify(b.serving));
+}
+function draw() {
+  const names = Object.keys(b.byStation).filter(s => (b.byStation[s] || []).length), g = $("#grid"); g.replaceChildren();
+  if (!names.length) { g.append(el("div", { class: "st" }, el("h2", {}, "No one is waiting"), el("p", { class: "q" }, "Welcome. Scan the code to join the queue."))); return; }
+  names.sort().forEach(s => {
+    const sv = b.serving[s] || [], nxt = (b.byStation[s] || []).filter(n => !sv.includes(n)).slice(0, 6), meta = st[s] || {};
+    g.append(el("div", { class: "st" }, el("h2", {}, (meta.ic || "") + " " + s), el("div", { class: "q" }, meta.room || ""), el("div", { class: "q", style: "margin-top:10px" }, "Now serving"),
+      el("div", { class: "num" + (sv.length ? "" : " none") }, sv.length ? sv.map(n => "#" + n).join("  ") : "Please wait"), el("div", { class: "q" }, nxt.length ? "Next: " + nxt.map(n => "#" + n).join("  ") : "No one waiting")));
+  });
+}
+</script></body></html>
