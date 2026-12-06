@@ -1,0 +1,108 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>QueueGo reports and stock</title><link rel="stylesheet" href="./style.css">
+<style>
+main.wide{max-width:900px}.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.tabs button{flex:1}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:12px 0}.stat{background:var(--soft);border:1px solid var(--line);border-radius:14px;padding:12px}.stat b{display:block;font-size:24px}.stat span{color:var(--mute);font-size:13px}
+.pc{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:8px}.hd{display:flex;gap:8px;align-items:center}.in{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}.in input,.in select{margin:0;flex:1 1 90px;padding:9px}
+.chip{font-size:12px;border-radius:999px;padding:2px 9px;border:1px solid var(--line);color:var(--mute);white-space:nowrap}.chip.bad{background:#fde8e8;color:#7a1d1d;border-color:#f3b4b4}.chip.warn{background:#fff1cc;color:#6b4a00;border-color:#f0d98a}.chip.ok{background:#dff5ea;color:#0d5c3e;border-color:#a8dcc3}
+@media(prefers-color-scheme:dark){.chip.bad{background:#3b1a1a;color:#ffd5d5;border-color:#6b2a2a}.chip.warn{background:#3a2f0f;color:#ffe3a0;border-color:#6b5a1f}.chip.ok{background:#12332f;color:#b6f2d6;border-color:#245a50}}
+.day{font-weight:700;margin:16px 2px 6px;display:flex;justify-content:space-between}.rc{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+</style></head>
+<body><main id="app" class="wide"><div class="card">Loading…</div></main>
+<script type="module">
+import { auth, db, venue, $, el } from "./app.js";
+import { signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { doc, collection, getDoc, onSnapshot, query, where, updateDoc, setDoc, addDoc, writeBatch, increment } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const root = $("#app"), V = (...p) => [db, "venues", venue, ...p];
+const ST = { working: "Working", needs_repair: "Needs repair", under_repair: "Under repair", out: "Out of service" };
+let tab = "reports", month = new Date().toLocaleDateString("en-CA").slice(0, 7), rep = [], drugs = [], mach = [], dflt = "all", err = "", started = false, unR = null, open = new Set();
+onAuthStateChanged(auth, async u => {
+  if (!u || u.isAnonymous) { login(); return; }
+  let ok = false;
+  try { ok = (await getDoc(doc(...V("staff", u.uid)))).exists(); } catch (_) {}
+  if (!ok) { err = "This account is not set up as staff for “" + venue + "”."; login(true); return; }
+  if (!started) { started = true; start(); }
+});
+function login(signedIn) {
+  const box = el("div", { class: "card" }, el("h1", {}, "Staff sign in"), err ? el("div", { class: "err" }, err) : "");
+  if (signedIn) box.append(el("button", { class: "p", onclick: () => signOut(auth) }, "Sign out"));
+  else box.append(el("input", { id: "em", type: "email", placeholder: "Email", autocomplete: "username" }), el("input", { id: "pw", type: "password", placeholder: "Password", autocomplete: "current-password" }),
+    el("button", { class: "p", onclick: async () => { err = ""; try { await signInWithEmailAndPassword(auth, $("#em").value.trim(), $("#pw").value); } catch (_) { err = "Wrong email or password."; login(); } } }, "Sign in"));
+  root.replaceChildren(box);
+}
+function loadReport() {
+  if (unR) unR(); const [y, m] = month.split("-").map(Number), a = new Date(y, m - 1, 1).getTime(), b = new Date(y, m, 1).getTime();
+  unR = onSnapshot(query(collection(...V("tickets")), where("doneAt", ">=", a), where("doneAt", "<", b)), s => { rep = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(t => t.kind === "hospital").sort((x, y) => x.doneAt - y.doneAt); draw(); }, () => { err = "Could not load the report."; draw(true); });
+}
+function start() {
+  loadReport();
+  onSnapshot(collection(...V("drugs")), s => { drugs = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.name.localeCompare(b.name)); draw(); });
+  onSnapshot(collection(...V("machines")), s => { mach = s.docs.map(d => ({ id: d.id, ...d.data() })); draw(); });
+}
+const fail = () => { err = "That update failed."; draw(true); };
+const btn = (label, fn, cls, dis) => el("button", { class: cls || "", disabled: dis ? "" : null, onclick: fn }, label);
+const val = id => ($(id).value || "").trim(), money = n => "KSh " + Number(n || 0).toLocaleString();
+const tot = t => (t.charges || []).reduce((a, c) => a + (+c.amount || 0), 0), rno = t => "R-" + String(t.number).padStart(4, "0");
+const stat = (n, l) => el("div", { class: "stat" }, el("b", {}, n), el("span", {}, l));
+const day = ms => new Date(ms).toLocaleDateString("en-CA");
+function csv() {
+  const q = x => '"' + String(x == null ? "" : x).replace(/"/g, '""') + '"', rows = [["Date", "Receipt", "Patient", "Station", "Item", "Amount", "Paid"]];
+  rep.forEach(t => (t.charges || []).forEach(c => rows.push([day(t.doneAt), rno(t), t.name, c.station, c.label, c.amount, t.paid ? "yes" : "no"])));
+  const a = el("a", { href: URL.createObjectURL(new Blob([rows.map(r => r.map(q).join(",")).join("\n")], { type: "text/csv" })), download: "charges-" + month + ".csv" }); document.body.append(a); a.click(); a.remove();
+}
+function reports() {
+  const all = rep.reduce((a, t) => a + tot(t), 0), paid = rep.filter(t => t.paid).reduce((a, t) => a + tot(t), 0), by = {}, stn = {};
+  rep.forEach(t => { (by[day(t.doneAt)] = by[day(t.doneAt)] || []).push(t); (t.charges || []).forEach(c => stn[c.station] = (stn[c.station] || 0) + (+c.amount || 0)); });
+  const kids = [el("input", { type: "month", value: month, "aria-label": "Month", onchange: e => { month = e.target.value || month; loadReport(); draw(true); } }),
+    el("div", { class: "stats" }, stat(rep.length, "Patients this month"), stat(money(all), "Total charges"), stat(money(paid), "Paid"), stat(money(all - paid), "Unpaid"), stat(rep.length ? money(Math.round(all / rep.length)) : "–", "Average per patient")),
+    btn("Export to spreadsheet (CSV)", csv, "s", !rep.length)];
+  if (Object.keys(stn).length) kids.push(el("h2", { style: "margin-top:16px" }, "Charges by station"), ...Object.entries(stn).sort((a, b) => b[1] - a[1]).map(([s, n]) => el("div", { class: "rc" }, el("span", {}, s), el("b", {}, money(n)))));
+  kids.push(el("h2", { style: "margin-top:16px" }, "Receipts by date"));
+  if (!rep.length) kids.push(el("p", { class: "mute" }, "No finished visits in this month."));
+  Object.keys(by).sort().forEach(d => { const L = by[d]; kids.push(el("div", { class: "day" }, el("span", {}, new Date(d + "T00:00").toDateString() + " · " + L.length + " patient" + (L.length > 1 ? "s" : "")), el("span", {}, money(L.reduce((a, t) => a + tot(t), 0))))); L.forEach(t => {
+    const dt = el("details", { ontoggle: e => { e.target.open ? open.add(t.id) : open.delete(t.id); } }, el("summary", { style: "display:flex;justify-content:space-between;gap:8px;cursor:pointer" }, el("span", {}, rno(t) + " · " + t.name), el("span", {}, money(tot(t)) + " ", el("span", { class: "chip " + (t.paid ? "ok" : "bad") }, t.paid ? "Paid" : "Unpaid"))),
+      ...((t.charges || []).length ? t.charges.map(c => el("div", { class: "rc" }, el("span", { class: "mute" }, c.label + " (" + c.station + ")"), el("span", {}, money(c.amount)))) : [el("p", { class: "mute" }, "No charges recorded.")]));
+    if (open.has(t.id)) dt.open = true; kids.push(el("div", { class: "pc" }, dt)); }); });
+  return kids;
+}
+function adj(d, sign) { const n = Number(val("#q" + d.id)); if (!(n > 0)) return; updateDoc(doc(...V("drugs", d.id)), { qty: increment(sign > 0 ? n : -Math.min(n, +d.qty || 0)), updatedAt: Date.now() }).catch(fail); }
+function drugCard(d) {
+  const low = (+d.qty || 0) <= (+d.reorder || 0), days = d.expiry ? Math.round((new Date(d.expiry) - Date.now()) / 864e5) : null;
+  return el("div", { class: "pc" }, el("div", { class: "hd", style: "justify-content:space-between" }, el("b", {}, d.name), el("span", { class: "chip " + (low ? "bad" : "ok") }, (d.qty || 0) + " " + (d.unit || ""))),
+    el("div", { class: "mute" }, "Reorder at " + (d.reorder || 0) + (d.expiry ? ". Expires " + d.expiry : "")), low ? el("span", { class: "chip bad" }, "Low stock") : "", days !== null && days < 0 ? el("span", { class: "chip bad" }, " Expired") : days !== null && days <= 60 ? el("span", { class: "chip warn" }, " Expires in " + days + " days") : "",
+    el("div", { class: "in" }, el("input", { id: "q" + d.id, type: "number", min: "1", placeholder: "Amount" }), btn("Dispense", () => adj(d, -1), "s"), btn("Receive", () => adj(d, 1))));
+}
+function drugsTab() {
+  const flag = d => { const days = d.expiry ? (new Date(d.expiry) - Date.now()) / 864e5 : 999; return { low: (+d.qty || 0) <= (+d.reorder || 0), exp: days <= 60 }; };
+  const nLow = drugs.filter(d => flag(d).low).length, nExp = drugs.filter(d => flag(d).exp).length, list = drugs.filter(d => dflt === "all" || (dflt === "low" && flag(d).low) || (dflt === "exp" && flag(d).exp));
+  return [el("div", { class: "stats" }, stat(drugs.length, "Drug items"), stat(nLow, "Low stock"), stat(nExp, "Expired or expiring soon")),
+    el("div", { class: "tabs" }, ...[["all", "All"], ["low", "Low stock"], ["exp", "Expiring"]].map(([k, l]) => btn(l, () => { dflt = k; draw(true); }, dflt === k ? "" : "s"))),
+    ...(list.length ? list.map(drugCard) : [el("p", { class: "mute" }, "No drugs here.")]),
+    ...(drugs.length ? [] : [btn("Add sample drugs", async () => { const b = writeBatch(db); [["Paracetamol 500mg", 500, "tablets", 100], ["Amoxicillin 500mg", 200, "capsules", 60], ["ORS sachets", 150, "sachets", 40], ["Artemether/Lumefantrine", 120, "packs", 30], ["Metformin 500mg", 300, "tablets", 80]].forEach(([name, qty, unit, reorder]) => b.set(doc(collection(...V("drugs"))), { name, qty, unit, reorder, expiry: "" })); try { await b.commit(); } catch (_) { fail(); } }, "p")]),
+    el("details", { ontoggle: e => { e.target.open ? open.add("nd") : open.delete("nd"); }, ...(open.has("nd") ? { open: "" } : {}) }, el("summary", {}, "Add a drug"), el("input", { id: "dn", placeholder: "Drug name and strength" }), el("div", { class: "in" }, el("input", { id: "dq", type: "number", min: "0", placeholder: "Quantity" }), el("input", { id: "du", placeholder: "Unit (tablets, bottles)" }), el("input", { id: "dr", type: "number", min: "0", placeholder: "Reorder at" })),
+      el("label", { class: "mute" }, "Expiry date (optional)"), el("input", { id: "de", type: "date" }), btn("Add drug", () => { const name = val("#dn"); if (!name) return; addDoc(collection(...V("drugs")), { name, qty: Number(val("#dq")) || 0, unit: val("#du"), reorder: Number(val("#dr")) || 0, expiry: val("#de") }).then(() => draw(true)).catch(fail); }, "p"))];
+}
+function machCard(m) {
+  const bad = m.status === "needs_repair" || m.status === "out", cls = m.status === "working" || !m.status ? "ok" : bad ? "bad" : "warn";
+  return el("div", { class: "pc" }, el("div", { class: "hd", style: "justify-content:space-between" }, el("div", {}, el("b", {}, m.name), el("div", { class: "mute" }, m.location || "")), el("span", { class: "chip " + cls }, ST[m.status || "working"])),
+    m.note ? el("div", { class: "mute" }, "Note: " + m.note) : "", m.updatedAt ? el("div", { class: "mute" }, "Updated " + new Date(m.updatedAt).toDateString()) : "",
+    el("div", { class: "in" }, el("select", { id: "ms" + m.id, "aria-label": "Status" }, ...Object.entries(ST).map(([k, l]) => { const o = el("option", { value: k }, l); if (k === (m.status || "working")) o.selected = true; return o; })), el("input", { id: "mn" + m.id, placeholder: "What is wrong or what was done?", style: "flex:2 1 160px" }),
+      btn("Save", () => updateDoc(doc(...V("machines", m.id)), { status: val("#ms" + m.id), note: val("#mn" + m.id) || m.note || "", updatedAt: Date.now() }).catch(fail), "s")));
+}
+function machTab() {
+  const need = mach.filter(m => m.status === "needs_repair" || m.status === "out" || m.status === "under_repair"), rank = { needs_repair: 0, out: 1, under_repair: 2, working: 3 };
+  return [el("div", { class: "stats" }, stat(mach.length, "Machines"), stat(mach.filter(m => (m.status || "working") === "working").length, "Working"), stat(mach.filter(m => m.status === "needs_repair" || m.status === "out").length, "Need repair")),
+    ...(need.length ? [el("div", { class: "note" }, "Not working properly: " + need.map(m => m.name).join(", "))] : []),
+    ...[...mach].sort((a, b) => rank[a.status || "working"] - rank[b.status || "working"]).map(machCard),
+    ...(mach.length ? [] : [btn("Add sample machines", async () => { const b = writeBatch(db); [["X-ray machine", "Room 4, first floor"], ["Ultrasound scanner", "Imaging, Room 5"], ["CT scanner", "Imaging, Room 6"], ["MRI scanner", "Imaging, Room 7"], ["Lab analyser", "Lab, ground floor"], ["Autoclave (sterilizer)", "Theatre"], ["Oxygen concentrator", "Ward"]].forEach(([name, location]) => b.set(doc(collection(...V("machines"))), { name, location, status: "working", note: "", updatedAt: Date.now() })); try { await b.commit(); } catch (_) { fail(); } }, "p")]),
+    el("details", { ontoggle: e => { e.target.open ? open.add("nm") : open.delete("nm"); }, ...(open.has("nm") ? { open: "" } : {}) }, el("summary", {}, "Add a machine"), el("input", { id: "an", placeholder: "Machine name" }), el("input", { id: "al", placeholder: "Where it is" }),
+      btn("Add machine", () => { const name = val("#an"); if (name) addDoc(collection(...V("machines")), { name, location: val("#al"), status: "working", note: "", updatedAt: Date.now() }).then(() => draw(true)).catch(fail); }, "p"))];
+}
+function draw(force) {
+  if (!force && ["INPUT", "SELECT"].includes(document.activeElement && document.activeElement.tagName)) return;
+  const body = tab === "reports" ? reports() : tab === "drugs" ? drugsTab() : machTab();
+  root.replaceChildren(el("div", { class: "card" }, el("div", { class: "hd", style: "justify-content:space-between;flex-wrap:wrap" }, el("h1", {}, "Reports and stock"), el("div", { class: "in" }, el("a", { href: "./hospital-staff.html?v=" + venue, class: "chip", style: "padding:10px 14px;text-decoration:none" }, "Back to patients"), btn("Sign out", () => signOut(auth), "s"))),
+    err ? el("div", { class: "err" }, err) : "", el("div", { class: "tabs" }, ...[["reports", "Monthly report"], ["drugs", "Drug stock"], ["machines", "Machines"]].map(([k, l]) => btn(l, () => { tab = k; draw(true); }, tab === k ? "" : "s"))), ...body));
+}
+</script></body></html>
